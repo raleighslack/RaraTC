@@ -1,47 +1,19 @@
 #pragma once
+#include "esp_err.h"
 
-#include <stdio.h>
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/event_groups.h"
-#include "esp_event.h"
-#include "nvs_flash.h"
-#include "esp_log.h"
-#include "esp_nimble_hci.h"
-#include "nimble/nimble_port.h"
-#include "nimble/nimble_port_freertos.h"
-#include "host/ble_hs.h"
-#include "services/gap/ble_svc_gap.h"
-#include "services/gatt/ble_svc_gatt.h"
-#include "sdkconfig.h"
-#include "lipo.h"
+// BLE service for the phone app. The app's side is lib/protocol.ts in RaraTC-app:
+// change both together. All numbers are little-endian.
+//
+//   5a9d0001-7c1e-4b52-9f3a-6e2d8c41b7a0   service
+//   5a9d0002-...  battery   read, notify   u8 percent
+//   5a9d0003-...  set time  write          u16 year, u8 month, day, hour, minute, second, u16 ms
+//   5a9d0004-...  config    read, write    u8 role (0 follower, 1 master), u8 group (1-255),
+//                                          u8 frame rate (fps_mode in smpte_timecode.h)
+//   5a9d0005-...  status    read, notify   see fill_status() in communication.c
 
-void ble_app_advertise(void);
-static int device_write(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg);
-static int device_read(uint16_t con_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg);
-static int lipo_ble_read(uint16_t con_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg);
-static int ble_gap_event(struct ble_gap_event *event, void *arg);
-void ble_app_advertise(void);
-void ble_app_on_sync(void);
-void host_task(void *param);
-esp_err_t ble_deinit();
+esp_err_t bluetooth_main(const char *name);
+void ble_deinit(void);
 
-// Array of pointers to other service definitions
-// UUID - Universal Unique Identifier
-static const struct ble_gatt_svc_def gatt_svcs[] = {
-    {.type = BLE_GATT_SVC_TYPE_PRIMARY,
-     .uuid = BLE_UUID16_DECLARE(0x180),                 // Define UUID for device type
-     .characteristics = (struct ble_gatt_chr_def[]){
-         {.uuid = BLE_UUID16_DECLARE(0xFEF4),           // Define UUID for reading
-          .flags = BLE_GATT_CHR_F_READ,
-          .access_cb = device_read},
-          {.uuid = BLE_UUID16_DECLARE(0xBEBE),           // Define UUID for reading
-          .flags = BLE_GATT_CHR_F_READ,
-          .access_cb = lipo_ble_read},
-         {.uuid = BLE_UUID16_DECLARE(0xDEAD),           // Define UUID for writing
-          .flags = BLE_GATT_CHR_F_WRITE,
-          .access_cb = device_write},
-         {0}}},
-    {0}};
-
-esp_err_t bluetooth_main();
+// Tell the connected phones that a value may have changed.
+void ble_notify_battery(void);
+void ble_notify_status(void);

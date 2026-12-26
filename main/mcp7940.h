@@ -6,6 +6,7 @@
 #include "esp_mac.h"
 #include "freertos/FreeRTOS.h"
 #include "driver/i2c_master.h"
+#include "civil_time.h"
 
 #define MCP7940_I2C         0x6F
 #define REG_SECONDS         0x00
@@ -42,9 +43,9 @@ enum {
 extern "C" {
 #endif
 
-static esp_err_t i2c_get_port(int port, i2c_port_t *i2c_port);
 esp_err_t init_rtc(void);
 //Getters
+esp_err_t rtc_read_time(civil_time *t);
 uint8_t get_rtc_seconds();
 uint8_t get_rtc_minutes();
 uint8_t get_rtc_hours();

@@ -9,6 +9,29 @@ The goal of this project is to create a system of devices that are able to wirel
 
 The custom RSYNC board created by Raleigh Slack.  
 
+### Syncing boxes
+
+One box is the **master**, the others are **followers** (the default). Boxes sync when they have the same group number. Use the RaraTC app to:
+
+1. Connect to a box, make it the master, choose the frame rate and press "Set time from phone".
+2. Leave the other boxes as followers in the same group. They lock within a few seconds and take over the time and frame rate.
+
+If the master goes out of reach, the followers carry on at the rate they learned from it. Hold the button for five seconds and release it to switch a box off, press it to switch it on.
+
+### How it works
+
+- The master broadcasts a beacon twice a second over ESP-NOW, on Wi-Fi channel 6. Each beacon says exactly when the previous one was sent. Followers fit a line through the last beacons (`clock_sync.c`) to learn the offset and speed of the master's clock, and now and then measure the fixed radio latency with a request and response.
+- The RMT peripheral generates the LTC signal (`ltc_output.c`). Each frame is made up to 0.5% longer or shorter to stay on the shared time (`smpte_timecode.c`).
+- BLE is only for the app (`communication.h` describes the service). There is no pairing: any phone or ESP-NOW device in range can change the time and settings.
+
+### Testing
+
+`test/run.sh` tests the timing code on a PC, including simulated boxes with bad crystals and a busy radio. To measure real boxes, record box A on the left and box B on the right channel of one recorder, and run:
+
+`python3 tools/ltc_compare.py recording.wav`
+
+It also reads CSV from a logic analyser. The serial monitor prints the sync state every five seconds.
+
 ### References used
 
 [LTC Timecode Standard](https://law.resource.org/pub/in/bis/S04/is.12429.1.1988.pdf) - Describes the way in which LTC Timecode functions and gives specifications as how to meet the SMPTE standard.  

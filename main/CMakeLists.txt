@@ -1,2 +1,3 @@
-idf_component_register(SRCS "rmt_timecode.c" "nvs.c" "lipo.c" "communication.c" "mcp7940.c" "smpte_timecode.c" "main.c"
+idf_component_register(SRCS "main.c" "communication.c" "sync.c" "clock_sync.c" "timebase.c" "civil_time.c"
+                            "ltc_output.c" "smpte_timecode.c" "mcp7940.c" "nvs.c" "lipo.c"
                        INCLUDE_DIRS ".")

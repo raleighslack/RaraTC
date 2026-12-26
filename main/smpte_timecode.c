@@ -1,113 +1,137 @@
 #include "smpte_timecode.h"
+#include "platform_attr.h"
 
-void convert_digits_to_single(two_digits* digits, uint8_t value) {
-    digits->lsb = value % 10;
-    digits->msb = (value / 10) % 10;
+// Everything here is called from the RMT interrupt, which keeps running while the flash
+// cache is off. Code must stay in IRAM and tables in DRAM (so no switch statements).
+
+typedef struct {
+    int32_t num;            // real frame rate is num / den
+    int32_t den;
+    uint8_t nominal;        // frames counted per timecode second
+    bool drop;
+} fps_info;
+
+static DRAM_ATTR const fps_info FPS_TABLE[FPS_COUNT] = {
+    [FPS_23_976]    = {24000, 1001, 24, false},
+    [FPS_24]        = {24, 1, 24, false},
+    [FPS_25]        = {25, 1, 25, false},
+    [FPS_29_97_NDF] = {30000, 1001, 30, false},
+    [FPS_29_97_DF]  = {30000, 1001, 30, true},
+    [FPS_30]        = {30, 1, 30, false},
+};
+
+#define US_PER_SEC      1000000LL
+#define US_PER_DAY      (86400LL * US_PER_SEC)
+#define DF_PER_10MIN    17982       // drop-frame frames in ten minutes
+#define DF_PER_MIN      1798        // ...and in a minute that drops two
+#define DF_PER_DAY      (DF_PER_10MIN * 144)
+
+static IRAM_ATTR int64_t floor_div(int64_t a, int64_t b) {
+    int64_t q = a / b;
+    return (q * b > a) ? q - 1 : q;
 }
 
-void create_frame_from_timecode(ltc_frame* frame, uint8_t frames, uint8_t seconds, uint8_t minutes, uint8_t hours) {
-    frame->color_flag = false;
-    frame->drop_frame_flag = false;
-    frame->ending_frame = 0x3ffd;
-    frame->ext_sync_flag = false;
-    frame->user = 0;
-    frame->frame = frames;
-    frame->second = seconds;
-    frame->minute = minutes;
-    frame->hour = hours;
+static IRAM_ATTR const fps_info *info_for(uint8_t fps) {
+    return &FPS_TABLE[fps < FPS_COUNT ? fps : FPS_24];
 }
 
-uint8_t reverse_bits(uint8_t n) {
-    n = ((n & 0xF0) >> 4) | ((n & 0x0F) << 4); // Swap nibbles
-    n = ((n & 0xCC) >> 2) | ((n & 0x33) << 2); // Swap pairs
-    n = ((n & 0xAA) >> 1) | ((n & 0x55) << 1); // Swap individual bits
-    return n;
+uint8_t fps_nominal(uint8_t fps) {
+    return info_for(fps)->nominal;
 }
 
-void create_bits_from_frame(uint8_t bits[10], ltc_frame frame, int framerate) {
-    two_digits temp_digits_frame;
-    convert_digits_to_single(&temp_digits_frame, frame.frame);
+IRAM_ATTR int64_t ltc_frame_at(const ltc_timeline *tl, int64_t net_us) {
+    const fps_info *f = info_for(tl->fps);
+    return floor_div((net_us - tl->anchor_us) * f->num, f->den * US_PER_SEC);
+}
 
-    two_digits temp_digits_user;
-    convert_digits_to_single(&temp_digits_user, frame.user);
+IRAM_ATTR int64_t ltc_frame_start_us(const ltc_timeline *tl, int64_t index) {
+    const fps_info *f = info_for(tl->fps);
+    return tl->anchor_us - floor_div(-index * f->den * US_PER_SEC, f->num);     // rounds up
+}
 
-    bits[0] = reverse_bits((temp_digits_user.lsb & 0x0F) << 4) | reverse_bits(temp_digits_frame.lsb & 0x0F);
-    bits[1] = reverse_bits((temp_digits_user.msb & 0x0F) << 4) | reverse_bits(temp_digits_frame.msb & 0x0F);
+IRAM_ATTR void ltc_frame_label(const ltc_timeline *tl, int64_t index, timecode *tc) {
+    const fps_info *f = info_for(tl->fps);
+    int64_t us_of_day = tl->anchor_us - floor_div(tl->anchor_us, US_PER_DAY) * US_PER_DAY;
+    int32_t anchor_sec = (int32_t)(us_of_day / US_PER_SEC);
+    int32_t per_day = f->drop ? DF_PER_DAY : f->nominal * 86400;
 
-    two_digits temp_digits_frame1;
-    convert_digits_to_single(&temp_digits_frame1, frame.second);
+    // Number of the anchor frame, counted from 00:00:00:00
+    int32_t base = anchor_sec * f->nominal;
+    if (f->drop) {
+        int32_t minutes = anchor_sec / 60;
+        if (anchor_sec % 60 == 0 && minutes % 10 != 0) base += 2;               // ;00 and ;01 don't exist
+        base -= 2 * (minutes - minutes / 10);
+    }
 
-    bits[2] = reverse_bits((temp_digits_user.lsb & 0x0F) << 4) | reverse_bits(temp_digits_frame1.lsb & 0x0F);
-    bits[3] = reverse_bits((temp_digits_user.msb & 0x0F) << 4) | reverse_bits(temp_digits_frame1.msb & 0x0F);
+    int64_t total = base + index;
+    int32_t n = (int32_t)(total - floor_div(total, per_day) * per_day);
 
-    two_digits temp_digits_frame2;
-    convert_digits_to_single(&temp_digits_frame2, frame.minute);
+    if (f->drop) {
+        int32_t tens = n / DF_PER_10MIN;
+        int32_t rest = n % DF_PER_10MIN;
+        n += 18 * tens;
+        if (rest >= 2) n += 2 * ((rest - 2) / DF_PER_MIN);
+    }
+    int32_t sec = n / f->nominal;
+    tc->frame = n % f->nominal;
+    tc->second = sec % 60;
+    tc->minute = (sec / 60) % 60;
+    tc->hour = sec / 3600;
+    tc->drop_frame = f->drop;
+}
 
-    bits[4] = reverse_bits((temp_digits_user.lsb & 0x0F) << 4) | reverse_bits(temp_digits_frame2.lsb & 0x0F);
-    bits[5] = reverse_bits((temp_digits_user.msb & 0x0F) << 4) | reverse_bits(temp_digits_frame2.msb & 0x0F);
-    
-    two_digits temp_digits_frame3;
-    convert_digits_to_single(&temp_digits_frame3, frame.hour);
+IRAM_ATTR void ltc_encode(const timecode *tc, uint8_t fps, uint8_t bits[10]) {
+    // BCD digits in the low nibble of each byte. User bits (high nibbles) are left at 0.
+    bits[0] = tc->frame % 10;
+    bits[1] = (tc->frame / 10) | (tc->drop_frame ? 0x04 : 0);                   // bit 10: drop frame
+    bits[2] = tc->second % 10;
+    bits[3] = tc->second / 10;
+    bits[4] = tc->minute % 10;
+    bits[5] = tc->minute / 10;
+    bits[6] = tc->hour % 10;
+    bits[7] = tc->hour / 10;
+    bits[8] = 0xFC;                                                             // sync word 0011 1111
+    bits[9] = 0xBF;                                                             //           1111 1101
 
-    bits[6] = reverse_bits((temp_digits_user.lsb & 0x0F) << 4) | reverse_bits(temp_digits_frame3.lsb & 0x0F);
-    bits[7] = reverse_bits((temp_digits_user.msb & 0x0F) << 4) | reverse_bits(temp_digits_frame3.msb & 0x0F);
-
-    uint8_t firsthalf = 0x3f;
-    uint8_t secondhalf = 0xfd;
-
-    bits[8] = firsthalf;
-    bits[9] = secondhalf;
-    //This part is for the 27th bit, it needs to be set or cleared to always give the frame a even number of 0's
-    int num_zeros = 0;
-
+    // The polarity bit keeps the number of zeros even, so every frame starts with the same
+    // edge. It is bit 27, except at 25 fps where it is bit 59.
+    uint32_t parity = 0;
     for (int i = 0; i < 10; i++) {
-        for (int j = 7; j >= 0; j--) {
-            if (!((bits[i] >> j) & 1)) {
-                num_zeros++;
-            }
-        }
+        for (uint8_t b = bits[i]; b; b &= b - 1) parity ^= 1;
     }
-
-    if((num_zeros % 2) == 1) {
-        bits[27/8] |= (1<<(27%8));
+    if (parity) {
+        if (fps == FPS_25) bits[7] |= 0x08;
+        else bits[3] |= 0x08;
     }
 }
 
-uint8_t get_bit_from_all(uint8_t bits[10], int index) {
-    int byte_index = index / 8;
-    int bit_index = index % 8;
-    return (bits[byte_index] >> bit_index) & 1;
-}
+IRAM_ATTR uint32_t ltc_plan_frame(ltc_planner *p, const clock_model *clk, const ltc_timeline *tl,
+                                  uint32_t ticks_per_us, timecode *tc) {
+    const fps_info *f = info_for(tl->fps);
+    int32_t nominal = (int32_t)(f->den * US_PER_SEC * ticks_per_us / f->num);
+    int64_t net = clock_to_net(clk, p->next_tick / ticks_per_us);
 
-// Helper to decode BCD from arbitrary bit positions
-int bcd_decode(uint8_t bits[10], int bit_indices[], int count) {
-    int value = 0;
-    for (int i = 0; i < count; i++) {
-        value |= get_bit_from_all(bits, bit_indices[i]) << i;
+    bool jump = !p->aligned || tl->anchor_us != p->timeline.anchor_us || tl->fps != p->timeline.fps;
+    if (!jump) {
+        int64_t error = net - ltc_frame_start_us(tl, p->next_index);
+        int32_t half_frame_us = nominal / (int32_t)ticks_per_us / 2;
+        jump = error > half_frame_us || error < -half_frame_us;
     }
-    return value;
-}
-
-void log_frame_from_bits(uint8_t bits[10]) {
-    uint8_t reversed_bits[10];
-    for (int i = 0; i < 10; i++) {
-        reversed_bits[i] = reverse_bits(bits[i]);
+    int32_t slack = nominal / 200;                          // normal running: steer by at most 0.5%
+    if (jump) {
+        p->next_index = ltc_frame_at(tl, net + nominal / (int32_t)ticks_per_us / 2);
+        p->timeline = *tl;
+        p->aligned = true;
+        slack = nominal / 2 + ticks_per_us;                 // one odd-length frame, then exactly in step
     }
+    ltc_frame_label(tl, p->next_index, tc);
 
-    // Use reversed_bits instead of bits
-    int frame_units = bcd_decode(reversed_bits, (int[]){0, 1, 2, 3}, 4);
-    int frame_tens  = bcd_decode(reversed_bits, (int[]){8, 9}, 2);
-    int sec_units   = bcd_decode(reversed_bits, (int[]){16, 17, 18, 19}, 4);
-    int sec_tens    = bcd_decode(reversed_bits, (int[]){24, 25, 26}, 3);
-    int min_units   = bcd_decode(reversed_bits, (int[]){32, 33, 34, 35}, 4);
-    int min_tens    = bcd_decode(reversed_bits, (int[]){40, 41, 42}, 3);
-    int hour_units  = bcd_decode(reversed_bits, (int[]){48, 49, 50, 51}, 4);
-    int hour_tens   = bcd_decode(reversed_bits, (int[]){56, 57}, 2);
+    int64_t end = clock_to_local(clk, ltc_frame_start_us(tl, p->next_index + 1)) * ticks_per_us;
+    int64_t duration = end - p->next_tick;
+    if (duration > nominal + slack) duration = nominal + slack;
+    if (duration < nominal - slack) duration = nominal - slack;
 
-    int frames  = frame_tens * 10 + frame_units;
-    int seconds = sec_tens * 10 + sec_units;
-    int minutes = min_tens * 10 + min_units;
-    int hours   = hour_tens * 10 + hour_units;
-
-    ESP_LOGI("TC", "Decoded Timecode: %02d:%02d:%02d:%02d", hours, minutes, seconds, frames);
+    p->next_index++;
+    p->next_tick += duration;
+    return (uint32_t)duration;
 }

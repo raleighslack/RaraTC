@@ -15,3 +15,4 @@ build/RaraTC.elf
 /build
 .vscode/
 .devcontainer/
+__pycache__/

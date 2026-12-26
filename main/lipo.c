@@ -1,6 +1,5 @@
 #include "lipo.h"
 
-static const char *TAG = "lipo";
 esp_adc_cal_characteristics_t *adc_characas;
 
 esp_err_t init_lipo() {
@@ -25,6 +24,7 @@ float get_lipo_voltage() {
 int get_lipo_percent() {
     float voltage = get_lipo_voltage();
     int percent = (((voltage - 3.3) *100) / (4.2-3.3));
-    ESP_LOGI(TAG, "PERCENT: %d", percent);
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
     return percent;
 }
