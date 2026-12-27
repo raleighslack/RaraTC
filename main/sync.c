@@ -5,6 +5,7 @@
 #include "clock_sync.h"
 #include "esp_check.h"
 #include "esp_event.h"
+#include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_now.h"
@@ -135,7 +136,11 @@ static void on_receive(const esp_now_recv_info_t *info, const uint8_t *data, int
     xQueueSend(events, &ev, 0);
 }
 
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
+static void on_sent(const esp_now_send_info_t *info, esp_now_send_status_t status) {
+#else
 static void on_sent(const uint8_t *mac, esp_now_send_status_t status) {
+#endif
     sync_event ev = {.type = EV_SENT, .local_us = esp_timer_get_time()};
     if (status != ESP_NOW_SEND_SUCCESS) ev.local_us = 0;
     xQueueSend(events, &ev, 0);

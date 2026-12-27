@@ -47,6 +47,10 @@ It also reads CSV from a logic analyser. The serial monitor prints the sync stat
 
 Run `idf.py -p PORT flash monitor` to build, flash and monitor the project.
 
+**Flash encryption is on in `sdkconfig`.** The first start of a new board encrypts its flash for good. From then on, flash that board with `idf.py -p PORT encrypted-flash monitor`: a plain `flash` leaves it unable to start until you do. `idf.py -p PORT efuse-summary` shows whether a board is encrypted (`SPI_BOOT_CRYPT_CNT` is not 0).
+
+Works with ESP-IDF 5.4, 6.0 and 6.1.
+
 (To exit the serial monitor, type ``Ctrl-]``.)
 
 See the [Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/get-started/index.html) for full steps to configure and use ESP-IDF to build projects.

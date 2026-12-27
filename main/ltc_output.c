@@ -110,12 +110,12 @@ esp_err_t ltc_output_start(gpio_num_t pin) {
         .resolution_hz = TICKS_PER_US * 1000000,
         .mem_block_symbols = MEM_SYMBOLS,
         .trans_queue_depth = 1,
-        .flags.io_loop_back = true,         // lets first_edge_isr() see the output
     };
     ESP_RETURN_ON_ERROR(rmt_new_tx_channel(&channel_config, &channel), TAG, "RMT channel");
     rmt_simple_encoder_config_t encoder_config = {.callback = encode_ltc, .min_chunk_size = 8};
     ESP_RETURN_ON_ERROR(rmt_new_simple_encoder(&encoder_config, &encoder), TAG, "RMT encoder");
 
+    ESP_RETURN_ON_ERROR(gpio_input_enable(pin), TAG, "loopback");     // for first_edge_isr()
     ESP_RETURN_ON_ERROR(gpio_set_intr_type(pin, GPIO_INTR_POSEDGE), TAG, "edge interrupt");
     ESP_RETURN_ON_ERROR(gpio_isr_handler_add(pin, first_edge_isr, NULL), TAG, "edge interrupt");
     return start_signal();

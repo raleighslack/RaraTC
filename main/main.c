@@ -1,6 +1,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include "driver/gpio.h"
+#include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
@@ -114,7 +115,11 @@ void app_main(void)
     ESP_ERROR_CHECK(init_lipo());
     ESP_ERROR_CHECK(nvs_rara_init());
     ESP_ERROR_CHECK(gpio_install_isr_service(ESP_INTR_FLAG_LEVEL1));
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+    ESP_ERROR_CHECK(esp_sleep_enable_gpio_wakeup_on_hp_periph_powerdown(BIT(BTN_INPUT_PIN), ESP_GPIO_WAKEUP_GPIO_HIGH));
+#else
     ESP_ERROR_CHECK(esp_deep_sleep_enable_gpio_wakeup(BIT(BTN_INPUT_PIN), ESP_GPIO_WAKEUP_GPIO_HIGH));
+#endif
 
     btn_evt_queue = xQueueCreate(10, sizeof(int64_t));
     xTaskCreate(btn_task, "btn_task", 4096, NULL, 10, NULL);
