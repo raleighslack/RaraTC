@@ -49,6 +49,10 @@ Run `idf.py -p PORT flash monitor` to build, flash and monitor the project.
 
 **Flash encryption is on in `sdkconfig`.** The first start of a new board encrypts its flash for good. From then on, flash that board with `idf.py -p PORT encrypted-flash monitor`: a plain `flash` leaves it unable to start until you do. `idf.py -p PORT efuse-summary` shows whether a board is encrypted (`SPI_BOOT_CRYPT_CNT` is not 0).
 
+For a board that isn't encrypted and should stay that way, use the test build. It has its own folder, `build-test`, and leaves `sdkconfig` alone:
+
+`idf.py "@test_board.args" -p PORT flash monitor`
+
 Works with ESP-IDF 5.4, 6.0 and 6.1.
 
 (To exit the serial monitor, type ``Ctrl-]``.)

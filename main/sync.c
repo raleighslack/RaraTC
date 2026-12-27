@@ -105,6 +105,9 @@ static int reply_count;
 // The radio stamps packets with its own microsecond counter, which runs from the same
 // crystal as esp_timer but has a different zero. This callback always runs a little late,
 // so the smallest difference ever seen is the one closest to the real distance.
+// If the log shows a lateness of many milliseconds, the radio's counter stops or jumps.
+static atomic_int rx_max_late_us;
+
 static int64_t rx_time_to_local(uint32_t stamp) {
     static uint32_t best, best_next;
     static int count;
@@ -123,7 +126,9 @@ static int64_t rx_time_to_local(uint32_t stamp) {
         best_next = diff;
         count = 1;
     }
-    return now - (int32_t)(diff - best);
+    int late = (int32_t)(diff - best);
+    if (late > atomic_load(&rx_max_late_us)) atomic_store(&rx_max_late_us, late);
+    return now - late;
 }
 
 static void on_receive(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
@@ -362,10 +367,11 @@ static void log_status(int64_t now) {
     timecode tc;
     timebase_timecode(&tc);
     ESP_LOGI(TAG, "%02d:%02d:%02d%c%02d group %d %s | offset %" PRId32 " us, noise %" PRIu32
-             " us, rate %.2f ppm, delay %" PRId32 " us%s",
+             " us, rate %.2f ppm, delay %" PRId32 " us, rx late %d us%s",
              tc.hour, tc.minute, tc.second, tc.drop_frame ? ';' : ':', tc.frame, config.group,
              names[is_master() ? SYNC_MASTER : cs.state], cs.last_offset_us, cs.noise_us,
              cs.model.rate_ppb / 1000.0, cs.delay_us,
+             atomic_exchange(&rx_max_late_us, 0),
              other_master_seen_us && now - other_master_seen_us < MASTER_TIMEOUT_US ? " | SECOND MASTER" : "");
 }
 
@@ -410,6 +416,8 @@ static esp_err_t radio_start(void) {
     ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "Wi-Fi storage");
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "Wi-Fi mode");
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Wi-Fi start");
+    // Keep listening. BLE still gets its share of the radio.
+    ESP_RETURN_ON_ERROR(esp_wifi_set_ps(WIFI_PS_NONE), TAG, "power saving");
     ESP_RETURN_ON_ERROR(esp_wifi_set_channel(WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE), TAG, "Wi-Fi channel");
     ESP_RETURN_ON_ERROR(esp_wifi_get_mac(WIFI_IF_STA, own_mac), TAG, "MAC");
     ESP_RETURN_ON_ERROR(esp_now_init(), TAG, "ESP-NOW init");
@@ -417,6 +425,7 @@ static esp_err_t radio_start(void) {
     memcpy(peer.peer_addr, BROADCAST, ESP_NOW_ETH_ALEN);
     ESP_RETURN_ON_ERROR(esp_now_add_peer(&peer), TAG, "broadcast peer");
     ESP_RETURN_ON_ERROR(esp_now_register_recv_cb(on_receive), TAG, "receive callback");
+    ESP_RETURN_ON_ERROR(esp_now_set_wake_window(UINT16_MAX), TAG, "wake window");
     return esp_now_register_send_cb(on_sent);
 }
 

@@ -1,0 +1,4 @@
+# Settings on top of sdkconfig for boards without flash encryption. See README.md.
+# CONFIG_SECURE_FLASH_ENC_ENABLED is not set
+# CONFIG_FLASH_ENCRYPTION_ENABLED is not set
+# CONFIG_NVS_ENCRYPTION is not set

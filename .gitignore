@@ -11,8 +11,10 @@ CTestTestfile.cmake
 _deps
 /build/*
 /build
+/build-test
 build/RaraTC.elf
 /build
+/build-test
 .vscode/
 .devcontainer/
 __pycache__/

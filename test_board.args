@@ -1,0 +1,1 @@
+-B build-test -D SDKCONFIG=build-test/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig;sdkconfig.test"
