@@ -97,7 +97,7 @@ static esp_err_t start_signal(void) {
     level = false;
     ESP_RETURN_ON_ERROR(rmt_enable(channel), TAG, "RMT enable");
     ESP_RETURN_ON_ERROR(gpio_intr_enable(out_pin), TAG, "edge interrupt");
-    static const uint8_t unused = 0;        // the driver insists on a non-empty payload
+    static DRAM_ATTR const uint8_t unused = 0;     // the driver insists on a payload, in RAM
     rmt_transmit_config_t transmit_config = {.loop_count = 0};
     return rmt_transmit(channel, encoder, &unused, sizeof(unused), &transmit_config);
 }
