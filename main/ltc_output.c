@@ -1,4 +1,5 @@
 #include "ltc_output.h"
+#include <inttypes.h>
 #include "driver/rmt_tx.h"
 #include "esp_attr.h"
 #include "esp_check.h"
@@ -20,6 +21,9 @@ static rmt_encoder_handle_t encoder;
 static gpio_num_t out_pin;
 
 static volatile bool underrun;
+static volatile int32_t underrun_late_us;
+static volatile int32_t timing_error_us;
+static volatile uint32_t refills;
 static volatile bool origin_known;
 static volatile int64_t origin_us;  // esp_timer time of the first edge
 
@@ -30,6 +34,7 @@ static DRAM_ATTR uint8_t frame_bits[10];
 static DRAM_ATTR uint32_t frame_ticks;
 static DRAM_ATTR uint32_t bit_index = LTC_BITS_PER_FRAME;
 static DRAM_ATTR bool level;
+static DRAM_ATTR int64_t previous_end_us;
 
 static void IRAM_ATTR next_frame(void) {
     clock_model clk;
@@ -56,7 +61,14 @@ static size_t IRAM_ATTR encode_ltc(const void *data, size_t size, size_t written
         // If everything written so far has already gone out, the hardware has repeated old
         // bits and ticks_sent is no longer right. ltc_output_check() then starts afresh.
         int64_t end = ticks_sent - frame_ticks + frame_ticks * bit_index / LTC_BITS_PER_FRAME;
-        if (esp_timer_get_time() > origin_us + end / TICKS_PER_US) underrun = true;
+        int64_t now = esp_timer_get_time() - origin_us;
+        // Each refill comes when the hardware has just finished what was there before the last one
+        if (++refills > 1) timing_error_us = now - previous_end_us;
+        previous_end_us = end / TICKS_PER_US;
+        if (now > previous_end_us && !underrun) {
+            underrun_late_us = now - previous_end_us;
+            underrun = true;
+        }
     }
     for (size_t i = 0; i < free; i++) {
         if (bit_index >= LTC_BITS_PER_FRAME) next_frame();
@@ -68,11 +80,13 @@ static size_t IRAM_ATTR encode_ltc(const void *data, size_t size, size_t written
         bool one = (frame_bits[bit_index / 8] >> (bit_index % 8)) & 1;
 
         level = !level;                     // every bit starts with an edge
-        symbols[i].level0 = level;
-        symbols[i].duration0 = t1 - t0;
+        rmt_symbol_word_t symbol = {.level0 = level, .duration0 = t1 - t0};
         if (one) level = !level;            // a one has another edge in the middle
-        symbols[i].level1 = level;
-        symbols[i].duration1 = t2 - t1;
+        symbol.level1 = level;
+        symbol.duration1 = t2 - t1;
+        // This is the RMT's own memory, which only takes whole words. Setting the fields in
+        // place would make the compiler write halves.
+        *(volatile uint32_t *)&symbols[i].val = symbol.val;
         bit_index++;
     }
     return free;                            // never "done": the signal is endless
@@ -90,6 +104,8 @@ static void IRAM_ATTR first_edge_isr(void *arg) {
 static esp_err_t start_signal(void) {
     origin_known = false;
     underrun = false;
+    refills = 0;
+    timing_error_us = 0;
     planner = (ltc_planner){0};
     ticks_sent = 0;
     frame_ticks = 0;
@@ -122,8 +138,17 @@ esp_err_t ltc_output_start(gpio_num_t pin) {
 }
 
 void ltc_output_check(void) {
-    if (!underrun) return;
-    ESP_LOGE(TAG, "The signal was interrupted, restarting it");
+    static int seconds;
+    if (!underrun) {
+        // The error should stay the same, well below a millisecond
+        if (++seconds % 5 == 0) {
+            ESP_LOGI(TAG, "Output running, %" PRIu32 " refills, hardware is %" PRId32 " us behind the plan",
+                     refills, timing_error_us);
+        }
+        return;
+    }
+    ESP_LOGE(TAG, "The signal was interrupted, restarting it (refill %" PRIu32 ", %" PRId32 " us too late)",
+             refills, underrun_late_us);
     rmt_disable(channel);
     ESP_ERROR_CHECK_WITHOUT_ABORT(start_signal());
 }
